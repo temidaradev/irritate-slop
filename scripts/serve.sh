@@ -5,7 +5,9 @@ set -euo pipefail
 # Usage:
 #   ./scripts/serve.sh                     # default preset: qwen35-9b (VRAM-resident)
 #   ./scripts/serve.sh gemma4-12b          # Gemma-4-12B-QAT-Q4_0 (VRAM-resident)
-#   ./scripts/serve.sh qwen4-35b           # Qwen4-35B-A3B hybrid (10 lower Q4_K layers on B580 + MTP)
+#   ./scripts/serve.sh qwen4-35b           # Qwen4-35B-A3B 32K fast hybrid (10L GPU + q8_0 KV + MTP)
+#   ./scripts/serve.sh qwen4-384k          # Qwen4-35B-A3B 384K max lossless q8_0 KV (Autolith coding)
+#   ./scripts/serve.sh qwen4-maxctx        # Qwen4-35B-A3B 640K absolute max safe context (q4_0 KV + MTP)
 #   ./scripts/serve.sh moe /path/to/model.gguf 32   # Generic hybrid MoE with --n-cpu-moe 32
 #
 # Environment overrides:
@@ -54,7 +56,43 @@ case "${PRESET}" in
       --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0
     )
     if [[ "${MTP}" == "on" ]]; then
-      EXTRA_ARGS+=(--spec-type draft-mtp --spec-draft-n-max "${MTP_N_MAX:-2}")
+      EXTRA_ARGS+=(--spec-type draft-mtp --spec-draft-n-max "${MTP_N_MAX:-2}" -ctkd "${KV_TYPE}" -ctvd "${KV_TYPE}")
+    fi
+    ;;
+  qwen4-384k)
+    MODEL="${MODEL:-/home/temidaradev/models/qwen4/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf}"
+    ALIAS="${ALIAS:-qwen4-35b-a3b}"
+    CTX="${CTX:-393216}"
+    UBATCH="${UBATCH:-512}"
+    KV_TYPE="${KV_TYPE:-q8_0}"
+    MTP="${MTP:-on}"
+    # Max safe lossless q8_0 KV context on 12 GiB Arc B580 (~10.43 GiB total VRAM, ~1.5 GiB free).
+    # Keeps all routed MoE experts + PLE on CPU mmap so VRAM goes to 384K KV cache + attention.
+    EXTRA_ARGS+=(
+      --load-mode mmap
+      -ot "per_layer_token_embd=CPU,blk\..*\.ffn_.*exps=CPU"
+      --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0
+    )
+    if [[ "${MTP}" == "on" ]]; then
+      EXTRA_ARGS+=(--spec-type draft-mtp --spec-draft-n-max "${MTP_N_MAX:-2}" -ctkd "${KV_TYPE}" -ctvd "${KV_TYPE}")
+    fi
+    ;;
+  qwen4-maxctx)
+    MODEL="${MODEL:-/home/temidaradev/models/qwen4/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf}"
+    ALIAS="${ALIAS:-qwen4-35b-a3b}"
+    CTX="${CTX:-655360}"
+    UBATCH="${UBATCH:-512}"
+    KV_TYPE="q4_0"
+    MTP="${MTP:-on}"
+    # Absolute max safe context on 12 GiB Arc B580: 640K tokens (~10.13 GiB total VRAM, ~1.8 GiB free).
+    # Pass CTX=524288 for 512K with ~3.0 GiB free headroom (~42.9 tok/s warm decode).
+    EXTRA_ARGS+=(
+      --load-mode mmap
+      -ot "per_layer_token_embd=CPU,blk\..*\.ffn_.*exps=CPU"
+      --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0
+    )
+    if [[ "${MTP}" == "on" ]]; then
+      EXTRA_ARGS+=(--spec-type draft-mtp --spec-draft-n-max "${MTP_N_MAX:-2}" -ctkd "${KV_TYPE}" -ctvd "${KV_TYPE}")
     fi
     ;;
   moe)
