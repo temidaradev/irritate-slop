@@ -31,6 +31,7 @@ SPEC_MIN_P="${SPEC_MIN_P:-0.5}"
 MTP="${MTP:-1}"
 MTP_Q4="${MTP_Q4:-1}"
 VERIFY_NO_HOST="${VERIFY_NO_HOST:-0}"
+VERIFY_STEPPED="${VERIFY_STEPPED:-1}"
 MIRROR_ADAPT="${MIRROR_ADAPT:-0}"
 NO_PREFILL_BORROW="${NO_PREFILL_BORROW:-0}"
 DBG_NAN="${DBG_NAN:-0}"
@@ -146,6 +147,11 @@ env_block="{
     \"STRATA_VERIFY_NO_HOST\": \"${VERIFY_NO_HOST}\",
     \"STRATA_STAGER_THREADS\": \"8\",
     \"STRATA_MIRROR_DROP_CACHE\": \"before\""
+if [[ "$VERIFY_NO_HOST" == "0" && "$VERIFY_STEPPED" == "1" ]]; then
+  env_block+=",
+    \"STRATA_VERIFY_STEPPED\": \"1\",
+    \"STRATA_PIPE_HELPER_SIBLING\": \"1\""
+fi
 if [[ "$MIRROR_ADAPT" == "1" ]]; then
   env_block+=",
     \"STRATA_SYCL_MIRROR_ADAPT\": \"1\""
