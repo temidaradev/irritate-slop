@@ -67,3 +67,33 @@ Tensor breakdown across 2 shards:
 
 ## 5. RPC Smoke Test (`scripts/rpc-server.sh`)
 - `ggml-rpc-server` on `127.0.0.1:50052` cleanly exposed `RPC0: 127.0.0.1:50052 (12216 MiB, 9290 MiB free)` to `llama-bench --rpc 127.0.0.1:50052 --list-devices`.
+
+## 6. Strata SYCL (`bmg-g21` AOT, `q4_lite`) vs. `llama.cpp` Vulkan on `Qwen4-35B-A3B-UD-Q4_K_XL`
+
+Built `Niko1221/Strata` `0.1.96` inside isolated Docker (`strata-sycl-dev`, Intel oneAPI `2026.2` / `ocloc 26.44.40734.8`, Level-Zero V2) with `AOT=bmg-g21 STRATA_GEOMETRY=q4_lite` (Xe2 `SG16` XMX prompt projections + fused INT8 ESIMD DPAS expert kernels).
+Zero extra model downloads: prepared `pack-trunk40` (`773 MiB`), calibrated `qwen4_strp_ranks.bin` (`40×256`), and `mtp-rt-blk40` (`593 MiB`, native `Q5_K` + `--mtp-q4 proj`) directly from the existing `UD-Q4_K_XL` GGUF shards (`scripts/prepare_qwen4_strata.sh`).
+
+### Hardware Physics & Roofline Probed by Strata
+- **Arc B580 upstream PCIe link:** `16.0 GT/s × 8` (PCIe 4.0 x8) — probed **`13.8 GB/s`** host→device DMA.
+- **NVMe direct PLE streaming (`--ple-io direct`):** probed **`105,212 rows/s`** — 10.7 GiB `per_layer_token_embd` stays on NVMe without bloating RAM.
+- **7800X3D `CpuMoeMissPool` (8 physical cores, `VERIFY_NO_HOST=0`):** self-calibrated **`52.5–53.6 GB/s`** (`39–40 µs/expert`, **84% of our `63.8 GB/s` GMI3 roofline**) running concurrently with PCIe DMA (`pcie_frac = 0.10`) and B580 GDDR6 VRAM hits (`456 GB/s`).
+- **KV streaming (`--kv-resident 20480`):** keeps only `20K` cells in B580 VRAM (`112 MiB` `q4_0` / `204 MiB` `int8`) while streaming `256K–655K` KV from pinned RAM (`90.5%–94.3%` VRAM block hit rate even at 66K tokens!), preserving `~3.6–4.2 GiB` (`1,845–2,149` experts) of B580 VRAM for hot experts at ALL context lengths.
+
+### Measured OpenAI API Comparison (`scripts/bench_openai_api.py`, unique non-cached code prompts)
+
+| Configuration | Context / KV | VRAM Cache (`Free`) | `GPUActive` (`MemAvail`) | `16.5K` Prompt | `66K` Prompt | Decode (`tg`) | VRAM Hit Rate | Notes |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
+| *`llama.cpp` Vulkan (orig `mmap` `-ub 512`)* | `655K` / `q4_0` | `0L` MoE (`1,845 MiB`) | `~1 GiB` | `114.6 tok/s` (`21.5K` in `187s`) | — | `34.6–45.8 tok/s` | `0%` | Slow mmap prefill |
+| *`llama.cpp` Vulkan (`qwen4-autolith` tuned)* | `256K` / `q4_0` | `4L` static (`1,524 MiB`) | `20.8 GiB` (`3.5 GiB`) | `495.9 tok/s` (`21.5K` in `43.3s`) | — | `35.5–52.6 tok/s` | `10%` | 4.3× faster than orig |
+| *`llama.cpp` Vulkan (`qwen4-maxctx` tuned)* | `512K` / `q4_0` | `0L` static (`1,478 MiB`) | `20.8 GiB` | `381.4 tok/s` (`3K`) | — | `37.7 tok/s` | `0%` | KV fills VRAM at >512K |
+| Strata SYCL (`NO_HOST=1`, no MTP) | `256K` / `int8` | `2,308` / `4.49 GiB` (`1,720 MiB`) | `18.5 GiB` (`5.3 GiB`) | `1,690.7 tok/s` (`10.1s`) | `2,093.2 tok/s` (`32.1s`) | `17.0–17.4 tok/s` | `~22%` | PCIe-only misses (`13.8 GB/s`) |
+| Strata SYCL (`NO_HOST=1`, MTP `--spec 3`) | `256K` / `int8` | `2,060` / `4.00 GiB` (`1,232 MiB`) | `19.4 GiB` (`3.4 GiB`) | `1,750.0 tok/s` (`9.45s`) | `1,986.8 tok/s` (`33.7s`) | `19.0–21.3 tok/s` | `~20%` | PCIe-only misses (T=4 `134 ms`) |
+| **Strata `qwen4-256k-int8`** (`NO_HOST=0`, `--adapt-every 0`) | `256K` / `int8` | `2,085` / `4.07 GiB` (`1,199 MiB`) | `18.9 GiB` (`3.7 GiB`) | **`1,763.5 tok/s` (`9.44s`)** | **`2,099.7 tok/s` (`31.5s`)** | `20.6–25.0 tok/s` | `25.2–30.3%` | **Peak prefill (4.2× vs tuned `llama.cpp`, 18.3× vs orig)** |
+| **Strata `qwen4-256k`** (`NO_HOST=0`, 100% mirror + `--adapt-every 4`) | `256K` / `q4_0` | `2,149` / `4.19 GiB` (`1,262 MiB`) | `21.8 GiB` (`1.0–1.3 GiB`) | **`1,309.3 tok/s` (`12.7s`)** | **`1,393.0 tok/s` (`46.6s`)** | **`31.3–38.1 tok/s`** | **`61.9→76.6%`!** | **Best all-around: 76.6% VRAM hits, `38.1 tok/s` @ 65K!** |
+| **Strata `qwen4-655k`** (`NO_HOST=0`, `--adapt-every 0`) | **`655K`** / `q4_0` | `1,845` / `3.60 GiB` (`1,284 MiB`) | `19.6 GiB` (`3.6–4.2 GiB`) | **`1,247.8 tok/s` (`13.3s`)** | **`1,341.8 tok/s` (`49.3s`)** | **`23.5–27.5 tok/s`** | `23.6–28.7%` | **Full 655K ctx w/ 3.6 GiB VRAM experts + 3.5× prefill vs `llama.cpp` maxctx** |
+
+### Key Systems Invariants Discovered
+1. **`STRATA_VERIFY_NO_HOST=0` is NaN-free on Linux `7.3.9` + Compute Runtime `26.44`** (`STRATA_DBG_NAN=1` verified `0 non-finite` across residuals, PLE, and GDN states) and unlocks 7800X3D AVX-512 `CpuMoeMissPool` (`53.6 GB/s` vs `13.8 GB/s` PCIe alone).
+2. **Adaptive eviction without 100% mirroring kills prefill (`183.7 tok/s`):** Evicting unmirrored VRAM experts forces synchronous SSD reads on subsequent prefill chunks. Pairing `--adapt-every 4` with `STRATA_LEND_MIRROR=3000` (100% expert mirror = `19.92 GiB`) keeps BOTH **`1,393 tok/s` prefill AND `76.6%` VRAM hit rate (`38.1 tok/s` decode)**.
+3. **30 GiB RAM pinned-USM safety boundary (`<= 21.8 GiB` `GPUActive`):** Forcing `STRATA_MIRROR_MIB=20600` past physical `MemFree` (`22.98 GiB` `GPUActive` with `256K int8` KV) caused Linux swap stalls and `xe` GPU page faults (`Fault response: Unsuccessful -ENOENT` -> `UR_RESULT_ERROR_DEVICE_LOST`). `scripts/serve_strata.sh` leaves `STRATA_MIRROR_MIB` automatic and checks `/proc/meminfo` `MemAvailable >= 24 GiB` before enabling the 100% adaptive mirror.
+4. **NixOS bash `compgen -e` quirk:** Minimal non-interactive bash lacked `progcomp`, silently dropping `STRATA_*` env overrides in upstream-style wrappers; `scripts/strata-sycl-exec.sh` uses `env -0` instead.

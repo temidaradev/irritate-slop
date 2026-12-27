@@ -17,7 +17,13 @@
     "video"
   ];
 
-  # 3. Optional: install the systemd user unit declaratively instead of symlinking manually.
+  # 3. Optional: raise Intel `xe` compute engine preemption timeout from stock 640 ms to 10 s
+  #    so heavy SYCL / Battlemage prefill kernels do not trigger GuC `ccs` resets under load.
+  # systemd.tmpfiles.rules = [
+  #   "w /sys/class/drm/card0/device/tile0/gt0/engines/ccs/preempt_timeout_us - - - - 10000000"
+  # ];
+
+  # 4. Optional: install the systemd user unit declaratively instead of symlinking manually.
   # systemd.user.services.llama-server = {
   #   description = "llama.cpp LAN Sidekick Server (Arc B580 Vulkan)";
   #   wantedBy = [ "default.target" ];

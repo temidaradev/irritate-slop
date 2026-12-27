@@ -23,7 +23,17 @@
           vulkan-tools
           curl
           openssl
-          python3
+          (python3.withPackages (ps: with ps; [
+            numpy
+            jinja2
+            regex
+            pyyaml
+            tqdm
+            requests
+            pillow
+            psutil
+            zstandard
+          ]))
           jq
         ];
 

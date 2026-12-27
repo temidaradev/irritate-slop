@@ -3,20 +3,39 @@
 Version-controlled inference lab for NixOS keeping Mesa ANV Vulkan native on the host and Intel oneAPI SYCL / vLLM XPU isolated in Docker.
 
 ## Repository Layout
-- `flake.nix` — Reproducible Nix devShell (`cmake`, `ninja`, `shaderc`, `vulkan-headers`, `vulkan-loader`, `curl`, `python3`, `jq`) with `NIX_ENFORCE_NO_NATIVE` unset so `-march=native` compiles full AVX-512 + VNNI + BF16.
+- `flake.nix` — Reproducible Nix devShell (`cmake`, `ninja`, `shaderc`, `vulkan-headers`, `vulkan-loader`, `curl`, `python3` + Strata deps `numpy`/`regex`/`jinja2`/`pillow`/`psutil`/`zstandard`, `jq`) with `NIX_ENFORCE_NO_NATIVE` unset so `-march=native` compiles full AVX-512 + VNNI + BF16.
 - `benchmarks/mem_bw.c` — Standalone physical-core-pinned AVX-512 DRAM read, STREAM Copy/Triad, and 512 MiB pointer-chase DRAM latency benchmark.
-- `benchmarks/results.md` — Recorded hardware roofline, context-depth (`d=0` vs `d=4096`), KV quant (`f16` vs `q8_0`), and live LAN server telemetry.
-- `scripts/serve.sh` — Reproducible LAN `llama-server` launcher (`qwen35-9b`, `gemma4-12b`, or `moe` presets) with Flash Attention, `q8_0` KV cache, physical core pinning (`0-7`), and Prometheus `/metrics`.
+- `benchmarks/results.md` — Recorded hardware roofline, context-depth (`d=0` vs `d=4096`), KV quant (`f16` vs `q8_0`), live LAN `llama.cpp` Vulkan telemetry, and head-to-head Strata SYCL `bmg-g21` AOT benchmarks.
+- `scripts/serve.sh` — Reproducible LAN `llama-server` launcher (`qwen35-9b`, `gemma4-12b`, `qwen4-autolith`, `qwen4-256k`, `qwen4-maxctx`, `qwen4-35b`) with Flash Attention, physical core pinning (`0-7`), and Prometheus `/metrics`.
+- `scripts/prepare_qwen4_strata.sh` — Zero-download converter preparing `pack-trunk40`, calibrated `qwen4_strp_ranks.bin`, and native `blk.40` MTP drafter (`mtp-rt-blk40`) from existing Qwen4 GGUF shards.
+- `scripts/build_strata_sycl.sh` — Builds the isolated `strata-sycl-dev` Docker image (Intel oneAPI + Level Zero) and compiles Strata `q4_lite` AOT for Arc B580 (`AOT=bmg-g21`).
+- `scripts/strata-sycl-exec.sh` & `scripts/serve_strata.sh` — Non-root Docker runner and OpenAI + Anthropic server launcher for Strata SYCL (`qwen4-256k`, `qwen4-256k-int8`, `qwen4-128k`, `qwen4-512k`, `qwen4-655k`) with KV streaming and automatic RAM safety guards.
+- `scripts/bench_openai_api.py` — Apples-to-apples OpenAI API prompt/decode/RAM/GPUActive benchmark script.
 - `scripts/verify_all.sh` — End-to-end verification suite covering `$ORIGIN` `RUNPATH`, `mem_bw.c`, context/KV sweeps, live LAN presets, and RPC enumeration.
 - `scripts/sweep_moe.sh` — Hybrid 30B–35B MoE tuning sweep (`-t 6` vs `-t 8`, `--n-cpu-moe` descent tracking B580 VRAM <= 10.5 GiB).
 - `scripts/rpc-server.sh` — Optional `ggml-rpc-server` template (TCP `50052`) for heterogeneous sharding with the MacBook M4 Pro.
+- `autolith/init.lisp` — Autolith local OpenAI-compatible provider registering `qwen4-35b-a3b` (256K), `qwen4-35b-a3b-655k` (655K), `qwen3.5-9b`, and `gemma-4-12b`.
 - `systemd/llama-server.service` — User systemd unit for persistent LAN serving.
 - `containers/docker-compose.yml` & `containers/README.md` — Isolated `llama.cpp` SYCL (`GGML_SYCL_BMG_VRAM_CHECK=1`) and `vllm/vllm-openai-xpu` templates.
-- `nixos/host-recommendations.nix` — Declarative NixOS firewall (`8080`) and `render`/`video` group snippet.
+- `nixos/host-recommendations.nix` — Declarative NixOS firewall (`8080`), `render`/`video` groups, and optional `xe` `preempt_timeout_us` snippet.
 
 ## Quick Commands
 ```bash
-# Build llama.cpp (Vulkan + native AVX-512 + RPC, relocatable $ORIGIN RUNPATH)
+# --- Strata SYCL (Battlemage bmg-g21 AOT, fastest Qwen4 prefill + 655K streamed KV) ---
+git clone --depth 1 https://github.com/Niko1221/Strata.git Strata
+nix develop --command ./scripts/prepare_qwen4_strata.sh
+./scripts/build_strata_sycl.sh
+
+# Launch Strata SYCL OpenAI + Anthropic server on http://0.0.0.0:8080
+./scripts/serve_strata.sh qwen4-256k      # Best all-around: 256K q4_0, live adaptive VRAM cache (76.6% hits, 31-38 tok/s tg, ~1,393 tok/s pp)
+./scripts/serve_strata.sh qwen4-256k-int8 # Peak prefill: 256K int8 KV (~2,100 tok/s pp, 21-25 tok/s tg, 3.7 GiB free RAM)
+./scripts/serve_strata.sh qwen4-655k      # Full 655K Autolith ctx: 20K resident VRAM KV + 3.6 GiB VRAM experts (~1,342 tok/s pp, 24-28 tok/s tg)
+
+# Connect Autolith (works with both serve_strata.sh and serve.sh on port 8080)
+AUTOLITH_LLAMA_KEY=local autolith --model local-llama/qwen4-35b-a3b       # 256K preset
+AUTOLITH_LLAMA_KEY=local autolith --model local-llama/qwen4-35b-a3b-655k  # 655K preset
+
+# --- llama.cpp (Host Mesa ANV Vulkan + native AVX-512 + RPC) ---
 nix develop --command bash -c '
   git clone --filter=blob:none https://github.com/ggml-org/llama.cpp.git llama.cpp
   cmake -S llama.cpp -B llama.cpp/build -G Ninja \
@@ -26,10 +45,10 @@ nix develop --command bash -c '
   cmake --build llama.cpp/build --config Release -j 8
 '
 
-# Start LAN server presets on http://0.0.0.0:8080
+# Start llama.cpp LAN server presets on http://0.0.0.0:8080
 ./scripts/serve.sh qwen35-9b      # 9B dense VRAM-resident (~61 tok/s, 7.7 GiB total VRAM)
 ./scripts/serve.sh gemma4-12b     # 12B dense VRAM-resident (~47 tok/s, 9.1 GiB total VRAM)
-./scripts/serve.sh qwen4-autolith # 35B-A3B 256K Autolith (CPU_REPACK + 4L GPU + ub=4096: ~609 tok/s pp, ~36-43 tok/s tg)
+./scripts/serve.sh qwen4-autolith # 35B-A3B 256K Autolith (CPU_REPACK + 4L GPU + ub=4096: ~496-609 tok/s pp, ~36-52 tok/s tg)
 ./scripts/serve.sh qwen4-256k     # 35B-A3B 256K lossless q8_0 KV (CPU_REPACK + ub=4096: ~550 tok/s pp, ~37 tok/s tg)
 ./scripts/serve.sh qwen4-maxctx   # 35B-A3B 512K max fast context (CPU_REPACK + ub=2048: ~381 tok/s pp, ~38 tok/s tg)
 ./scripts/serve.sh qwen4-35b      # 35B-A3B 32K fast hybrid (8L GPU + CPU_REPACK + q8_0 + MTP)
