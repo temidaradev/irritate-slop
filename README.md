@@ -5,7 +5,9 @@ Version-controlled inference lab for NixOS keeping Mesa ANV Vulkan native on the
 ## Repository Layout
 - `flake.nix` — Reproducible Nix devShell (`cmake`, `ninja`, `shaderc`, `vulkan-headers`, `vulkan-loader`, `curl`, `python3`, `jq`) with `NIX_ENFORCE_NO_NATIVE` unset so `-march=native` compiles full AVX-512 + VNNI + BF16.
 - `benchmarks/mem_bw.c` — Standalone physical-core-pinned AVX-512 DRAM read, STREAM Copy/Triad, and 512 MiB pointer-chase DRAM latency benchmark.
+- `benchmarks/results.md` — Recorded hardware roofline, context-depth (`d=0` vs `d=4096`), KV quant (`f16` vs `q8_0`), and live LAN server telemetry.
 - `scripts/serve.sh` — Reproducible LAN `llama-server` launcher (`qwen35-9b`, `gemma4-12b`, or `moe` presets) with Flash Attention, `q8_0` KV cache, physical core pinning (`0-7`), and Prometheus `/metrics`.
+- `scripts/verify_all.sh` — End-to-end verification suite covering `$ORIGIN` `RUNPATH`, `mem_bw.c`, context/KV sweeps, live LAN presets, and RPC enumeration.
 - `scripts/sweep_moe.sh` — Hybrid 30B–35B MoE tuning sweep (`-t 6` vs `-t 8`, `--n-cpu-moe` descent tracking B580 VRAM <= 10.5 GiB).
 - `scripts/rpc-server.sh` — Optional `ggml-rpc-server` template (TCP `50052`) for heterogeneous sharding with the MacBook M4 Pro.
 - `systemd/llama-server.service` — User systemd unit for persistent LAN serving.
