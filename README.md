@@ -29,9 +29,10 @@ nix develop --command bash -c '
 # Start LAN server presets on http://0.0.0.0:8080
 ./scripts/serve.sh qwen35-9b      # 9B dense VRAM-resident (~61 tok/s, 7.7 GiB total VRAM)
 ./scripts/serve.sh gemma4-12b     # 12B dense VRAM-resident (~47 tok/s, 9.1 GiB total VRAM)
-./scripts/serve.sh qwen4-35b      # 35B-A3B 32K fast hybrid + MTP (~42-46 tok/s, 10.1 GiB total VRAM)
-./scripts/serve.sh qwen4-384k     # 35B-A3B 384K lossless q8_0 KV + MTP (~40 tok/s, 10.4 GiB total VRAM)
-./scripts/serve.sh qwen4-maxctx   # 35B-A3B 640K max safe context (q4_0 KV + MTP, ~42 tok/s, 10.1 GiB total VRAM)
+./scripts/serve.sh qwen4-autolith # 35B-A3B 256K Autolith (CPU_REPACK + 4L GPU + ub=4096: ~609 tok/s pp, ~36-43 tok/s tg)
+./scripts/serve.sh qwen4-256k     # 35B-A3B 256K lossless q8_0 KV (CPU_REPACK + ub=4096: ~550 tok/s pp, ~37 tok/s tg)
+./scripts/serve.sh qwen4-maxctx   # 35B-A3B 512K max fast context (CPU_REPACK + ub=2048: ~381 tok/s pp, ~38 tok/s tg)
+./scripts/serve.sh qwen4-35b      # 35B-A3B 32K fast hybrid (8L GPU + CPU_REPACK + q8_0 + MTP)
 
 # Test OpenAI chat completion & Prometheus metrics
 curl -s http://192.168.1.52:8080/v1/chat/completions \

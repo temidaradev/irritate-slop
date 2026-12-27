@@ -60,10 +60,10 @@ Tensor breakdown across 2 shards:
 | **`gemma4-12b`** | `16384` / `-np 1` / `q8_0` | **6.31 GiB** (`6,463 MiB`) | **9.11 GiB** (`2,886 MiB` free) | **132.4 ms** | **46.57 tok/s** (71.1% roofline) | Dense VRAM-resident |
 | **`qwen4-35b` (`MTP=off`)** | `32768` / `-np 1` / `q8_0` | **7.12 GiB** (`7,290 MiB`) | **9.92 GiB** (`2,063 MiB` free) | 442–847 ms | **30.0–31.1 tok/s** | 10 lower `Q4_K` layers on B580 |
 | **`qwen4-35b` (`MTP=on`)** | `32768` / `-np 1` / `q8_0` | **7.28 GiB** (`7,451 MiB`) | **10.07 GiB** (`1,903 MiB` free) | 401–572 ms | **42.34** (code) / **46.36** (prose) | `--spec-type draft-mtp --spec-draft-n-max 2` (**64–75% draft acc, +36–55% tok/s!**) |
-| **`qwen4` 256K (`3L` GPU)** | `262144` / `-np 1` / `q8_0` + `-ctkd/v q8_0` | **7.17 GiB** | **9.98 GiB** (`1,995 MiB` free) | 604 ms | **40.94 tok/s** (code) | 80.9% MTP draft acc, `blk.0..2` on B580 |
-| **`qwen4-384k`** | `393216` / `-np 1` / `q8_0` + `-ctkd/v q8_0` | **7.61 GiB** | **10.43 GiB** (`1,540 MiB` free) | 531 ms | **39.81 tok/s** (code) | **Max safe lossless `q8_0` context**, 77.9% MTP acc |
-| **`qwen4` 512K** | `524288` / `-np 1` / `q4_0` + `-ctkd/v q4_0` | **6.20 GiB** | **9.02 GiB** (`2,980 MiB` free) | 567 ms | **42.91 tok/s** (code) | 82.8% MTP acc, ~3 GiB VRAM headroom |
-| **`qwen4-maxctx` (640K)** | `655360` / `-np 1` / `q4_0` + `-ctkd/v q4_0` | **7.31 GiB** | **10.13 GiB** (`1,845 MiB` free) | 559 ms | **41.58 tok/s** (code) | **Absolute max safe context (640K)**, 82.3% MTP acc |
+| **`qwen4-autolith` (`CPU_REPACK` + `4L` GPU)** | `262144` / `-np 1` / `q4_0` / `-ub 4096` | **7.61 GiB** | **10.44 GiB** (`1,524 MiB` free) | **608.6 tok/s** (`5.09s` / 3K tok) | **35.7–43 tok/s** (MTP) | **5.3× faster prefill vs `mmap` `-ub 512`**, `4.9 GiB` free RAM |
+| **`qwen4-256k` (`CPU_REPACK` lossless KV)** | `262144` / `-np 1` / `q8_0` / `-ub 4096` | **7.61 GiB** | **10.44 GiB** (`1,528 MiB` free) | **549.7 tok/s** (`5.63s` / 3K tok) | **36.7 tok/s** (MTP) | **4.8× faster prefill**, lossless `q8_0` KV |
+| **`qwen4-maxctx` (`CPU_REPACK` 512K)** | `524288` / `-np 1` / `q4_0` / `-ub 2048` | **7.69 GiB** | **10.48 GiB** (`1,478 MiB` free) | **381.4 tok/s** (`8.12s` / 3K tok) | **37.7 tok/s** (MTP) | **3.3× faster prefill**, 512K max fast context |
+| *Old `qwen4` 640K (`mmap` `-ub 512`)* | *`655360` / `-np 1` / `q4_0` / `-ub 512`* | *7.31 GiB* | *10.13 GiB (`1,845 MiB` free)* | *114.6 tok/s (`187s` / 21.5K tok)* | *38.9–41.6 tok/s (MTP)* | *Superseded by `CPU_REPACK` + `-ub 4096` presets* |
 
 ## 5. RPC Smoke Test (`scripts/rpc-server.sh`)
 - `ggml-rpc-server` on `127.0.0.1:50052` cleanly exposed `RPC0: 127.0.0.1:50052 (12216 MiB, 9290 MiB free)` to `llama-bench --rpc 127.0.0.1:50052 --list-devices`.

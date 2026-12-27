@@ -5,9 +5,10 @@ set -euo pipefail
 # Usage:
 #   ./scripts/serve.sh                     # default preset: qwen35-9b (VRAM-resident)
 #   ./scripts/serve.sh gemma4-12b          # Gemma-4-12B-QAT-Q4_0 (VRAM-resident)
-#   ./scripts/serve.sh qwen4-35b           # Qwen4-35B-A3B 32K fast hybrid (10L GPU + q8_0 KV + MTP)
-#   ./scripts/serve.sh qwen4-384k          # Qwen4-35B-A3B 384K max lossless q8_0 KV (Autolith coding)
-#   ./scripts/serve.sh qwen4-maxctx        # Qwen4-35B-A3B 640K absolute max safe context (q4_0 KV + MTP)
+#   ./scripts/serve.sh qwen4-autolith      # Qwen4-35B-A3B 256K fast Autolith (CPU_REPACK + 4L GPU + ub=4096 + MTP)
+#   ./scripts/serve.sh qwen4-256k          # Qwen4-35B-A3B 256K lossless q8_0 KV (CPU_REPACK + ub=4096 + MTP)
+#   ./scripts/serve.sh qwen4-maxctx        # Qwen4-35B-A3B 512K max safe context (CPU_REPACK + q4_0 + ub=2048 + MTP)
+#   ./scripts/serve.sh qwen4-35b           # Qwen4-35B-A3B 32K fast hybrid (9L GPU + CPU_REPACK + q8_0 + MTP)
 #   ./scripts/serve.sh moe /path/to/model.gguf 32   # Generic hybrid MoE with --n-cpu-moe 32
 #
 # Environment overrides:
@@ -21,8 +22,6 @@ HOST="${HOST:-0.0.0.0}"
 PORT="${PORT:-8080}"
 THREADS="${THREADS:-8}"        # 7800X3D rule: 6 or 8 physical cores only (never 16 SMT)
 SLOTS="${SLOTS:-1}"            # Explicit -np avoids default 4-slot KV multiplication on 12 GiB B580
-BATCH="${BATCH:-2048}"
-KV_TYPE="${KV_TYPE:-q8_0}"
 RPC_SERVERS="${RPC_SERVERS:-}" # e.g. "192.168.1.50:50052" for MacBook M4 Pro sharding
 
 EXTRA_ARGS=()
@@ -45,31 +44,50 @@ case "${PRESET}" in
     MODEL="${MODEL:-/home/temidaradev/models/qwen4/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf}"
     ALIAS="${ALIAS:-qwen4-35b-a3b}"
     CTX="${CTX:-32768}"
-    UBATCH="${UBATCH:-2048}"
+    BATCH="${BATCH:-4096}"
+    UBATCH="${UBATCH:-4096}"
+    KV_TYPE="${KV_TYPE:-q8_0}"
     MTP="${MTP:-on}"
-    # Tuned for Arc B580 (<=10.5 GiB total VRAM w/ active desktop):
-    # Offload 10 smaller lower Q4_K expert layers (blk.0..9, 464 MiB/L) to Vulkan0,
-    # keep blk.10..40 experts and 10.7 GiB per_layer_token_embd lookup table on CPU mmap.
+    # 32K fast hybrid: 8 lower Q4_K expert layers (blk.0..7) on B580 + AVX-512_VNNI CPU_REPACK on host.
     EXTRA_ARGS+=(
-      --load-mode mmap
-      -ot "per_layer_token_embd=CPU,blk\.([123][0-9]|40)\.ffn_.*exps=CPU"
+      --load-mode none
+      -ot "per_layer_token_embd=CPU,blk\.([89]|[123][0-9]|40)\.ffn_.*exps=CPU"
       --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0
     )
     if [[ "${MTP}" == "on" ]]; then
       EXTRA_ARGS+=(--spec-type draft-mtp --spec-draft-n-max "${MTP_N_MAX:-2}" -ctkd "${KV_TYPE}" -ctvd "${KV_TYPE}")
     fi
     ;;
-  qwen4-384k)
+  qwen4-autolith)
     MODEL="${MODEL:-/home/temidaradev/models/qwen4/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf}"
     ALIAS="${ALIAS:-qwen4-35b-a3b}"
-    CTX="${CTX:-393216}"
-    UBATCH="${UBATCH:-512}"
+    CTX="${CTX:-262144}"
+    BATCH="${BATCH:-4096}"
+    UBATCH="${UBATCH:-4096}"
+    KV_TYPE="${KV_TYPE:-q4_0}"
+    MTP="${MTP:-on}"
+    # Tuned for Autolith: 256K context + 4 lower GPU MoE layers (blk.0..3) + AVX-512_VNNI CPU_REPACK
+    # + ub=4096 (~600 tok/s prefill, ~37-43 tok/s MTP decode, <=10.5 GiB total B580 VRAM, ~5.5 GiB free RAM).
+    EXTRA_ARGS+=(
+      --load-mode none
+      -ot "per_layer_token_embd=CPU,blk\.([4-9]|[123][0-9]|40)\.ffn_.*exps=CPU"
+      --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0
+    )
+    if [[ "${MTP}" == "on" ]]; then
+      EXTRA_ARGS+=(--spec-type draft-mtp --spec-draft-n-max "${MTP_N_MAX:-2}" -ctkd "${KV_TYPE}" -ctvd "${KV_TYPE}")
+    fi
+    ;;
+  qwen4-256k)
+    MODEL="${MODEL:-/home/temidaradev/models/qwen4/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf}"
+    ALIAS="${ALIAS:-qwen4-35b-a3b}"
+    CTX="${CTX:-262144}"
+    BATCH="${BATCH:-4096}"
+    UBATCH="${UBATCH:-4096}"
     KV_TYPE="${KV_TYPE:-q8_0}"
     MTP="${MTP:-on}"
-    # Max safe lossless q8_0 KV context on 12 GiB Arc B580 (~10.43 GiB total VRAM, ~1.5 GiB free).
-    # Keeps all routed MoE experts + PLE on CPU mmap so VRAM goes to 384K KV cache + attention.
+    # 256K near-lossless q8_0 KV + AVX-512_VNNI CPU_REPACK + ub=4096 (<=10.5 GiB total B580 VRAM).
     EXTRA_ARGS+=(
-      --load-mode mmap
+      --load-mode none
       -ot "per_layer_token_embd=CPU,blk\..*\.ffn_.*exps=CPU"
       --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0
     )
@@ -80,14 +98,15 @@ case "${PRESET}" in
   qwen4-maxctx)
     MODEL="${MODEL:-/home/temidaradev/models/qwen4/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf}"
     ALIAS="${ALIAS:-qwen4-35b-a3b}"
-    CTX="${CTX:-655360}"
-    UBATCH="${UBATCH:-512}"
-    KV_TYPE="q4_0"
+    CTX="${CTX:-524288}"
+    BATCH="${BATCH:-2048}"
+    UBATCH="${UBATCH:-2048}"
+    KV_TYPE="${KV_TYPE:-q4_0}"
     MTP="${MTP:-on}"
-    # Absolute max safe context on 12 GiB Arc B580: 640K tokens (~10.13 GiB total VRAM, ~1.8 GiB free).
-    # Pass CTX=524288 for 512K with ~3.0 GiB free headroom (~42.9 tok/s warm decode).
+    # 512K max fast context on 12 GiB Arc B580: AVX-512_VNNI CPU_REPACK + ub=2048 (~381 tok/s prefill,
+    # ~38 tok/s MTP decode, ~10.5 GiB total VRAM, ~1.5 GiB free).
     EXTRA_ARGS+=(
-      --load-mode mmap
+      --load-mode none
       -ot "per_layer_token_embd=CPU,blk\..*\.ffn_.*exps=CPU"
       --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0
     )
@@ -120,11 +139,14 @@ case "${PRESET}" in
       UBATCH="${UBATCH:-512}"
     else
       echo "Unknown preset or missing file: ${PRESET}" >&2
-      echo "Valid presets: qwen35-9b | gemma4-12b | moe </path/to/model.gguf> [n_cpu_moe]" >&2
+      echo "Valid presets: qwen35-9b | gemma4-12b | qwen4-autolith | qwen4-256k | qwen4-maxctx | qwen4-35b | moe </path/to/model.gguf> [n_cpu_moe]" >&2
       exit 1
     fi
     ;;
 esac
+
+BATCH="${BATCH:-2048}"
+KV_TYPE="${KV_TYPE:-q8_0}"
 
 if [[ ! -x "${LLAMA_SERVER}" ]]; then
   echo "llama-server not found at ${LLAMA_SERVER}. Build Phase 3 first." >&2
