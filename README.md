@@ -15,6 +15,8 @@ Version-controlled inference lab for NixOS keeping Mesa ANV Vulkan native on the
 - `scripts/sweep_moe.sh` — Hybrid 30B–35B MoE tuning sweep (`-t 6` vs `-t 8`, `--n-cpu-moe` descent tracking B580 VRAM <= 10.5 GiB).
 - `scripts/rpc-server.sh` — Optional `ggml-rpc-server` template (TCP `50052`) for heterogeneous sharding with the MacBook M4 Pro.
 - `autolith/init.lisp` — Autolith local OpenAI-compatible provider registering `qwen4-35b-a3b` (256K), `qwen4-35b-a3b-655k` (655K), `qwen3.5-9b`, and `gemma-4-12b`.
+- `autolith/init-lab-template.lisp` — Multi-machine Autolith template routing across `desktop-b580`, `thinkpad-64gb`, and `macbook-m4pro`.
+- `handoffs/thinkpad-255h-64gb.md` & `handoffs/macbook-m4pro-24gb.md` — Hardware-specific Antigravity agent handoff specs for setting up the 64 GB ThinkPad (Core Ultra 7 255H / Arc 140T UMA) and 24 GB MacBook Pro (M4 Pro Metal).
 - `systemd/llama-server.service` — User systemd unit for persistent LAN serving.
 - `containers/docker-compose.yml` & `containers/README.md` — Isolated `llama.cpp` SYCL (`GGML_SYCL_BMG_VRAM_CHECK=1`) and `vllm/vllm-openai-xpu` templates.
 - `nixos/host-recommendations.nix` — Declarative NixOS firewall (`8080`), `render`/`video` groups, and optional `xe` `preempt_timeout_us` snippet.
