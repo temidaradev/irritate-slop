@@ -1,15 +1,17 @@
-# Desktop AI Inference Lab (Arc B580 + Ryzen 7 7800X3D)
+# Multi-Machine AI Inference Lab (Arc B580 Desktop + Arc 140T 64 GB ThinkPad)
 
-Version-controlled inference lab for NixOS keeping Mesa ANV Vulkan native on the host and Intel oneAPI SYCL / vLLM XPU isolated in Docker.
+Version-controlled inference lab for NixOS keeping Mesa ANV Vulkan native on the host and Intel oneAPI SYCL / vLLM XPU isolated in Docker across both the **Arc B580 desktop** (`32 GB` RAM, `bmg-g21` AOT) and **ThinkPad E16 Gen 3** (`Core Ultra 7 255H + Arc 140T + 64 GB` DDR5-5600 UMA, SPIR-V JIT).
 
 ## Repository Layout
-- `flake.nix` — Reproducible Nix devShell (`cmake`, `ninja`, `shaderc`, `vulkan-headers`, `vulkan-loader`, `curl`, `python3` + Strata deps `numpy`/`regex`/`jinja2`/`pillow`/`psutil`/`zstandard`, `jq`) with `NIX_ENFORCE_NO_NATIVE` unset so `-march=native` compiles full AVX-512 + VNNI + BF16.
-- `benchmarks/mem_bw.c` — Standalone physical-core-pinned AVX-512 DRAM read, STREAM Copy/Triad, and 512 MiB pointer-chase DRAM latency benchmark.
-- `benchmarks/results.md` — Recorded hardware roofline, context-depth (`d=0` vs `d=4096`), KV quant (`f16` vs `q8_0`), live LAN `llama.cpp` Vulkan telemetry, and head-to-head Strata SYCL `bmg-g21` AOT benchmarks.
-- `scripts/serve.sh` — Reproducible LAN `llama-server` launcher (`qwen35-9b`, `gemma4-12b`, `qwen4-autolith`, `qwen4-256k`, `qwen4-maxctx`, `qwen4-35b`) with Flash Attention, physical core pinning (`0-7`), and Prometheus `/metrics`.
-- `scripts/prepare_qwen4_strata.sh` — Zero-download converter preparing `pack-trunk40`, calibrated `qwen4_strp_ranks.bin`, and native `blk.40` MTP drafter (`mtp-rt-blk40`) from existing Qwen4 GGUF shards.
-- `scripts/build_strata_sycl.sh` — Builds the isolated `strata-sycl-dev` Docker image (Intel oneAPI + Level Zero) and compiles Strata `q4_lite` AOT for Arc B580 (`AOT=bmg-g21`).
-- `scripts/strata-sycl-exec.sh` & `scripts/serve_strata.sh` — Non-root Docker runner and OpenAI + Anthropic server launcher for Strata SYCL (`qwen4-256k`, `qwen4-256k-int8`, `qwen4-128k`, `qwen4-512k`, `qwen4-655k`) with KV streaming and automatic RAM safety guards.
+- `flake.nix` — Reproducible Nix devShell (`cmake`, `ninja`, `shaderc`, `vulkan-headers`, `vulkan-loader`, `curl`, `python3` + Strata deps `numpy`/`regex`/`jinja2`/`pillow`/`psutil`/`zstandard`, `jq`) with `NIX_ENFORCE_NO_NATIVE` unset so `-march=native` compiles full native CPU ISA (AVX-512 on 7800X3D, AVX2 + AVX_VNNI on Core Ultra 7 255H).
+- `benchmarks/mem_bw.c` — Standalone hybrid-aware (`P -> E -> LPE`, physical-first) AVX-512 / AVX2 DRAM read, STREAM Copy/Triad, and 512 MiB pointer-chase DRAM latency benchmark.
+- `benchmarks/results.md` — Desktop Arc B580 + 7800X3D roofline, `llama.cpp` Vulkan, and Strata SYCL `bmg-g21` AOT benchmarks.
+- `benchmarks/results-thinkpad.md` — ThinkPad Core Ultra 7 255H + Arc 140T 64 GB UMA roofline (`80.57 GB/s`), `llama.cpp` Vulkan, and Strata SYCL UMA benchmarks (`Qwen4-35B-A3B-Uncensored-AD-Q4_K_M`).
+- `scripts/serve.sh` — Reproducible desktop LAN `llama-server` launcher (`qwen35-9b`, `gemma4-12b`, `qwen4-autolith`, `qwen4-256k`, `qwen4-maxctx`, `qwen4-35b`) with Flash Attention, physical core pinning (`0-7`), and Prometheus `/metrics`.
+- `scripts/serve_thinkpad.sh` — ThinkPad Arc 140T Vulkan UMA `llama-server` launcher (`qwen4-256k` w/ in-file `blk.40` MTP, `qwen4-dflash2`, `qwen4-512k`, `flint-256k`) with `GGML_VK_DISABLE_COOPMAT=1` and P-core pinning (`0-5`).
+- `scripts/prepare_qwen4_strata.sh` — Zero-download converter preparing `pack-trunk40`, calibrated `qwen4_strp_ranks.bin`, and native `blk.40` MTP drafter (`mtp-rt-blk40`) from existing single-file or multi-shard Qwen4 GGUFs.
+- `scripts/build_strata_sycl.sh` — Builds the isolated `strata-sycl-dev` Docker image (Intel oneAPI + Level Zero, `--network=host`) and auto-selects `AOT=bmg-g21` (desktop B580) or SPIR-V JIT `I8_ESIMD=OFF` (ThinkPad Arc 140T `8086:7d51`).
+- `scripts/strata-sycl-exec.sh`, `scripts/serve_strata.sh` & `scripts/serve_strata_thinkpad.sh` — Non-root Docker runner and OpenAI + Anthropic server launchers for Strata SYCL (desktop B580 KV-streaming presets and ThinkPad 64 GB UMA single-pool resident presets).
 - `scripts/bench_openai_api.py` — Apples-to-apples OpenAI API prompt/decode/RAM/GPUActive benchmark script.
 - `scripts/verify_all.sh` — End-to-end verification suite covering `$ORIGIN` `RUNPATH`, `mem_bw.c`, context/KV sweeps, live LAN presets, and RPC enumeration.
 - `scripts/sweep_moe.sh` — Hybrid 30B–35B MoE tuning sweep (`-t 6` vs `-t 8`, `--n-cpu-moe` descent tracking B580 VRAM <= 10.5 GiB).
@@ -36,6 +38,13 @@ nix develop --command ./scripts/prepare_qwen4_strata.sh
 # Connect Autolith (works with both serve_strata.sh and serve.sh on port 8080)
 AUTOLITH_LLAMA_KEY=local autolith --model local-llama/qwen4-35b-a3b       # 256K preset
 AUTOLITH_LLAMA_KEY=local autolith --model local-llama/qwen4-35b-a3b-655k  # 655K preset
+
+# --- ThinkPad 64 GB UMA (Core Ultra 7 255H + Arc 140T 8086:7d51, Qwen4-35B-A3B-Uncensored-AD-Q4_K_M) ---
+./scripts/serve_strata_thinkpad.sh qwen4-256k      # Best all-around: 100% UMA resident, 295 tok/s pp, 15.5-17.0 tok/s tg, 28 GiB free RAM
+./scripts/serve_strata_thinkpad.sh qwen4-256k-int8 # Peak prefill (316.5 tok/s pp, 17.3 tok/s short tg)
+./scripts/serve_thinkpad.sh qwen4-256k             # llama.cpp Vulkan + in-file blk.40 MTP (17.7 tok/s short, 14.2 tok/s @ 16.5K, 2.2s TTFT)
+./scripts/serve_thinkpad.sh flint-256k             # Flint v1.1 (39.8B-A2.5B) 256K Vulkan UMA
+AUTOLITH_LLAMA_KEY=local autolith --model thinkpad-64gb/qwen4-35b-a3b-uncensored
 
 # --- llama.cpp (Host Mesa ANV Vulkan + native AVX-512 + RPC) ---
 nix develop --command bash -c '

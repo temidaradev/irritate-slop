@@ -1,5 +1,5 @@
 {
-  description = "Desktop AI Inference Lab (Arc B580 Vulkan + Ryzen 7 7800X3D AVX-512)";
+  description = "Multi-Machine AI Inference Lab (Arc B580 Desktop + Arc 140T 64 GB ThinkPad)";
 
   inputs = {
     nixpkgs.url = "nixpkgs";
@@ -37,13 +37,13 @@
           jq
         ];
 
-        # Allow -march=native through nixpkgs cc-wrapper so AVX-512 + VNNI + BF16 compile cleanly
+        # Allow -march=native through nixpkgs cc-wrapper (AVX-512 on 7800X3D, AVX2+AVX_VNNI on Core Ultra 7 255H)
         NIX_ENFORCE_NO_NATIVE = 0;
 
         shellHook = ''
           unset NIX_ENFORCE_NO_NATIVE
           export VK_LOADER_DRIVERS_DISABLE=""
-          echo "[irritate-slop] Nix devShell ready (Vulkan + native AVX-512 enabled)"
+          echo "[irritate-slop] Nix devShell ready (Vulkan + native CPU ISA enabled)"
         '';
       };
     };

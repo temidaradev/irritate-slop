@@ -18,20 +18,50 @@ static double now_sec(void) {
 
 typedef struct {
     int cpu;
+    int tier; /* 0 = P-core (cpu_core), 1 = E-core (cpu_atom), 2 = LPE-core (cpu_lowpower) */
     int core;
 } CpuTopo;
 
 static int cmp_topo(const void *a, const void *b) {
     const CpuTopo *x = (const CpuTopo *)a;
     const CpuTopo *y = (const CpuTopo *)b;
+    if (x->tier != y->tier) return x->tier - y->tier;
     if (x->core != y->core) return x->core - y->core;
     return x->cpu - y->cpu;
 }
 
-/* Build CPU order with all distinct physical cores first, then SMT siblings */
+static void mark_cpulist_tier(const char *path, int *tiers, int max_cpus, int tier_val) {
+    FILE *f = fopen(path, "r");
+    if (!f) return;
+    char buf[512];
+    if (fgets(buf, sizeof(buf), f)) {
+        char *p = buf;
+        while (*p) {
+            int a = -1, b = -1;
+            if (sscanf(p, "%d-%d", &a, &b) == 2) {
+                for (int c = a; c <= b && c < max_cpus; c++) {
+                    if (c >= 0) tiers[c] = tier_val;
+                }
+            } else if (sscanf(p, "%d", &a) == 1) {
+                if (a >= 0 && a < max_cpus) tiers[a] = tier_val;
+            }
+            while (*p && *p != ',') p++;
+            if (*p == ',') p++;
+        }
+    }
+    fclose(f);
+}
+
+/* Build CPU order with P-cores -> E-cores -> LPE-cores, physical cores before SMT siblings */
 static int get_physical_first_cpus(int *out, int max_cpus) {
     int nproc = (int)sysconf(_SC_NPROCESSORS_ONLN);
     if (nproc > max_cpus) nproc = max_cpus;
+    int tiers[256];
+    for (int i = 0; i < 256; i++) tiers[i] = 0;
+    mark_cpulist_tier("/sys/devices/cpu_core/cpus", tiers, 256, 0);
+    mark_cpulist_tier("/sys/devices/cpu_atom/cpus", tiers, 256, 1);
+    mark_cpulist_tier("/sys/devices/cpu_lowpower/cpus", tiers, 256, 2);
+
     CpuTopo topo[256];
     int n = 0;
     for (int i = 0; i < nproc && i < 256; i++) {
@@ -45,6 +75,7 @@ static int get_physical_first_cpus(int *out, int max_cpus) {
             fclose(f);
         }
         topo[n].cpu = i;
+        topo[n].tier = tiers[i];
         topo[n].core = core;
         n++;
     }
@@ -95,11 +126,18 @@ static void *alloc_huge(size_t bytes) {
     return p;
 }
 
-static double bench_read_avx512(const double *buf, size_t n_doubles, int threads,
-                                const int *cpu_order, int reps) {
+static double bench_read_simd(const double *buf, size_t n_doubles, int threads,
+                              const int *cpu_order, int reps, const char **isa_out) {
     volatile double global_sink = 0.0;
     double best_bw = 0.0;
     double bytes = (double)n_doubles * (double)sizeof(double);
+#if defined(__AVX512F__)
+    *isa_out = "AVX-512";
+#elif defined(__AVX2__)
+    *isa_out = "AVX2";
+#else
+    *isa_out = "Scalar";
+#endif
 
     omp_set_num_threads(threads);
     for (int r = 0; r < reps; r++) {
@@ -113,6 +151,7 @@ static double bench_read_avx512(const double *buf, size_t n_doubles, int threads
             size_t start = (size_t)tid * chunk;
             size_t end = (tid == threads - 1) ? (n_doubles & ~(size_t)31) : (start + chunk);
 
+#if defined(__AVX512F__)
             __m512d s0 = _mm512_setzero_pd();
             __m512d s1 = _mm512_setzero_pd();
             __m512d s2 = _mm512_setzero_pd();
@@ -126,6 +165,32 @@ static double bench_read_avx512(const double *buf, size_t n_doubles, int threads
             }
             s0 = _mm512_add_pd(_mm512_add_pd(s0, s1), _mm512_add_pd(s2, s3));
             total += _mm512_reduce_add_pd(s0);
+#elif defined(__AVX2__)
+            __m256d s0 = _mm256_setzero_pd();
+            __m256d s1 = _mm256_setzero_pd();
+            __m256d s2 = _mm256_setzero_pd();
+            __m256d s3 = _mm256_setzero_pd();
+
+            for (size_t i = start; i < end; i += 16) {
+                s0 = _mm256_add_pd(s0, _mm256_load_pd(buf + i));
+                s1 = _mm256_add_pd(s1, _mm256_load_pd(buf + i + 4));
+                s2 = _mm256_add_pd(s2, _mm256_load_pd(buf + i + 8));
+                s3 = _mm256_add_pd(s3, _mm256_load_pd(buf + i + 12));
+            }
+            s0 = _mm256_add_pd(_mm256_add_pd(s0, s1), _mm256_add_pd(s2, s3));
+            double tmp[4];
+            _mm256_storeu_pd(tmp, s0);
+            total += tmp[0] + tmp[1] + tmp[2] + tmp[3];
+#else
+            double s0 = 0.0, s1 = 0.0, s2 = 0.0, s3 = 0.0;
+            for (size_t i = start; i < end; i += 4) {
+                s0 += buf[i];
+                s1 += buf[i + 1];
+                s2 += buf[i + 2];
+                s3 += buf[i + 3];
+            }
+            total += s0 + s1 + s2 + s3;
+#endif
         }
         double t1 = now_sec();
         global_sink += total;
@@ -249,14 +314,15 @@ int main(void) {
         rbuf[i] = (double)(i & 1023) * 0.001;
     }
 
-    printf("\n=== Pure AVX-512 Multi-Core DRAM Read (1024 MiB buffer, >10x L3) ===\n");
-    printf("%-8s  %12s  %12s\n", "Threads", "Read (GB/s)", "Read (GiB/s)");
-    int tlist[] = {1, 4, 6, 8, 12, 16};
-    for (int k = 0; k < 6; k++) {
+    const char *isa = "SIMD";
+    printf("\n=== Pure SIMD Multi-Core DRAM Read (1024 MiB buffer, >10x L3) ===\n");
+    printf("%-8s  %12s  %12s  %s\n", "Threads", "Read (GB/s)", "Read (GiB/s)", "ISA");
+    int tlist[] = {1, 4, 6, 8, 10, 12, 14, 16};
+    for (int k = 0; k < 8; k++) {
         int t = tlist[k];
         if (t > ncpus) continue;
-        double gb = bench_read_avx512(rbuf, n_read, t, cpu_order, 7);
-        printf("%-8d  %12.2f  %12.2f\n", t, gb, gb * 1e9 / (1024.0 * 1024.0 * 1024.0));
+        double gb = bench_read_simd(rbuf, n_read, t, cpu_order, 7, &isa);
+        printf("%-8d  %12.2f  %12.2f  %s\n", t, gb, gb * 1e9 / (1024.0 * 1024.0 * 1024.0), isa);
     }
     free(rbuf);
 
@@ -279,8 +345,8 @@ int main(void) {
 
     printf("\n=== STREAM Copy / Triad (3 x 512 MiB = 1.5 GiB) ===\n");
     printf("%-8s  %12s  %12s\n", "Threads", "Copy (GB/s)", "Triad (GB/s)");
-    int slist[] = {6, 8, 16};
-    for (int k = 0; k < 3; k++) {
+    int slist[] = {6, 8, 10, 14, 16};
+    for (int k = 0; k < 5; k++) {
         int t = slist[k];
         if (t > ncpus) continue;
         double cp = 0.0, tr = 0.0;
