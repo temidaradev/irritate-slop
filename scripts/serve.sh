@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Reproducible LAN OpenAI-compatible inference server for Intel Arc B580 + Ryzen 7 7800X3D
+# Usage:
+#   ./scripts/serve.sh                     # default preset: qwen35-9b (VRAM-resident)
+#   ./scripts/serve.sh gemma4-12b          # Gemma-4-12B-QAT-Q4_0 (VRAM-resident)
+#   ./scripts/serve.sh moe /path/to/model.gguf 28   # Hybrid MoE with --n-cpu-moe 28
+#
+# Environment overrides:
+#   HOST=0.0.0.0 PORT=8080 CTX=32768 THREADS=8 BATCH=2048 UBATCH=2048 RPC_SERVERS=""
+
+LAB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+LLAMA_SERVER="${LAB_DIR}/llama.cpp/build/bin/llama-server"
+
+PRESET="${1:-qwen35-9b}"
+HOST="${HOST:-0.0.0.0}"
+PORT="${PORT:-8080}"
+THREADS="${THREADS:-8}"        # 7800X3D rule: 6 or 8 physical cores only (never 16 SMT)
+SLOTS="${SLOTS:-1}"            # Explicit -np avoids default 4-slot KV multiplication on 12 GiB B580
+BATCH="${BATCH:-2048}"
+KV_TYPE="${KV_TYPE:-q8_0}"
+RPC_SERVERS="${RPC_SERVERS:-}" # e.g. "192.168.1.50:50052" for MacBook M4 Pro sharding
+
+EXTRA_ARGS=()
+
+case "${PRESET}" in
+  qwen35-9b)
+    MODEL="${MODEL:-/home/temidaradev/.lmstudio/models/lmstudio-community/Qwen3.5-9B-GGUF/Qwen3.5-9B-Q4_K_M.gguf}"
+    ALIAS="${ALIAS:-qwen3.5-9b}"
+    CTX="${CTX:-32768}"
+    UBATCH="${UBATCH:-512}"
+    ;;
+  gemma4-12b)
+    MODEL="${MODEL:-/home/temidaradev/.lmstudio/models/lmstudio-community/gemma-4-12B-it-QAT-GGUF/gemma-4-12B-it-QAT-Q4_0.gguf}"
+    ALIAS="${ALIAS:-gemma-4-12b}"
+    # Gemma-4 12B weights take ~6.5 GiB VRAM; keep ctx modest on active desktop to stay <=10.5 GiB total VRAM
+    CTX="${CTX:-16384}"
+    UBATCH="${UBATCH:-512}"
+    ;;
+  moe)
+    MODEL="${2:-${MODEL:-}}"
+    N_CPU_MOE="${3:-${N_CPU_MOE:-}}"
+    ALIAS="${ALIAS:-moe-hybrid}"
+    CTX="${CTX:-32768}"
+    UBATCH="${UBATCH:-2048}"
+    if [[ -z "${MODEL}" ]]; then
+      echo "Usage: $0 moe /path/to/model.gguf [n_cpu_moe | all]" >&2
+      exit 1
+    fi
+    if [[ -z "${N_CPU_MOE}" || "${N_CPU_MOE}" == "all" ]]; then
+      EXTRA_ARGS+=(--cpu-moe)
+    else
+      EXTRA_ARGS+=(--n-cpu-moe "${N_CPU_MOE}")
+    fi
+    ;;
+  *)
+    # Allow passing a direct GGUF path as $1
+    if [[ -f "${PRESET}" ]]; then
+      MODEL="${PRESET}"
+      ALIAS="${ALIAS:-$(basename "${MODEL}" .gguf)}"
+      CTX="${CTX:-32768}"
+      UBATCH="${UBATCH:-512}"
+    else
+      echo "Unknown preset or missing file: ${PRESET}" >&2
+      echo "Valid presets: qwen35-9b | gemma4-12b | moe </path/to/model.gguf> [n_cpu_moe]" >&2
+      exit 1
+    fi
+    ;;
+esac
+
+if [[ ! -x "${LLAMA_SERVER}" ]]; then
+  echo "llama-server not found at ${LLAMA_SERVER}. Build Phase 3 first." >&2
+  exit 1
+fi
+
+if [[ ! -f "${MODEL}" ]]; then
+  echo "Model file not found: ${MODEL}" >&2
+  exit 1
+fi
+
+if [[ -n "${RPC_SERVERS}" ]]; then
+  EXTRA_ARGS+=(--rpc "${RPC_SERVERS}")
+fi
+
+echo "[serve.sh] Launching llama-server"
+echo "  Preset : ${PRESET} (alias: ${ALIAS})"
+echo "  Model  : ${MODEL}"
+echo "  Bind   : http://${HOST}:${PORT} (OpenAI API: /v1/chat/completions, Telemetry: /metrics)"
+echo "  Device : Vulkan0 (Arc B580) | Threads: ${THREADS} (pinned to physical cores 0-7) | Slots: ${SLOTS}"
+echo "  Flags  : -ngl 999 -fit off -fa on -ctk ${KV_TYPE} -ctv ${KV_TYPE} -c ${CTX} -np ${SLOTS} -b ${BATCH} -ub ${UBATCH}"
+
+exec "${LLAMA_SERVER}" \
+  -m "${MODEL}" \
+  --alias "${ALIAS}" \
+  --host "${HOST}" \
+  --port "${PORT}" \
+  -dev Vulkan0 \
+  -ngl 999 \
+  -fit off \
+  -fa on \
+  -ctk "${KV_TYPE}" \
+  -ctv "${KV_TYPE}" \
+  -c "${CTX}" \
+  -np "${SLOTS}" \
+  -b "${BATCH}" \
+  -ub "${UBATCH}" \
+  -t "${THREADS}" \
+  -tb "${THREADS}" \
+  --cpu-range 0-7 \
+  --cpu-strict 1 \
+  --metrics \
+  --jinja \
+  "${EXTRA_ARGS[@]}"

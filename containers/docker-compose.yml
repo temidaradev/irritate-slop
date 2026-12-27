@@ -1,0 +1,131 @@
+# Reproducible Intel Arc B580 (Battlemage) container templates for Phase 6.
+# Host OS stays clean (Mesa ANV Vulkan only); oneAPI SYCL and vLLM XPU stay isolated here.
+#
+# Profiles keep images from pulling or starting accidentally:
+#   docker compose --profile sycl-bench run --rm llama-sycl-bench
+#   docker compose --profile sycl-server up llama-sycl-server
+#   docker compose --profile vllm-xpu up vllm-xpu
+
+services:
+  llama-sycl-bench:
+    image: ${LLAMA_SYCL_IMAGE:-ghcr.io/ggml-org/llama.cpp:full-intel}
+    profiles: ["sycl-bench"]
+    devices:
+      - /dev/dri:/dev/dri
+    group_add:
+      - "26"   # host video GID
+      - "303"  # host render GID
+    ipc: host
+    shm_size: "8gb"
+    environment:
+      # Critical Battlemage guard: prevent silent VRAM -> system RAM PCIe spillover
+      GGML_SYCL_BMG_VRAM_CHECK: "1"
+      ONEAPI_DEVICE_SELECTOR: "level_zero:0"
+      ZES_ENABLE_SYSMAN: "1"
+      SYCL_CACHE_PERSISTENT: "1"
+      SYCL_CACHE_DIR: "/cache/sycl"
+    volumes:
+      - /home/temidaradev/models:/models:ro
+      - /home/temidaradev/.lmstudio/models:/lmstudio-models:ro
+      - sycl-kernel-cache:/cache/sycl
+    entrypoint: ["/app/llama-bench"]
+    command:
+      - "-m"
+      - "${BENCH_MODEL:-/lmstudio-models/lmstudio-community/Qwen3.5-9B-GGUF/Qwen3.5-9B-Q4_K_M.gguf}"
+      - "-ngl"
+      - "999"
+      - "-fa"
+      - "1"
+      - "-t"
+      - "8"
+      - "-p"
+      - "512"
+      - "-n"
+      - "128"
+      - "-r"
+      - "5"
+
+  llama-sycl-server:
+    image: ${LLAMA_SYCL_IMAGE:-ghcr.io/ggml-org/llama.cpp:server-intel}
+    profiles: ["sycl-server"]
+    devices:
+      - /dev/dri:/dev/dri
+    group_add:
+      - "26"   # host video GID
+      - "303"  # host render GID
+    ipc: host
+    shm_size: "8gb"
+    ports:
+      - "0.0.0.0:8081:8080"
+    environment:
+      GGML_SYCL_BMG_VRAM_CHECK: "1"
+      ONEAPI_DEVICE_SELECTOR: "level_zero:0"
+      ZES_ENABLE_SYSMAN: "1"
+      SYCL_CACHE_PERSISTENT: "1"
+      SYCL_CACHE_DIR: "/cache/sycl"
+    volumes:
+      - /home/temidaradev/models:/models:ro
+      - /home/temidaradev/.lmstudio/models:/lmstudio-models:ro
+      - sycl-kernel-cache:/cache/sycl
+    command:
+      - "-m"
+      - "${SERVE_MODEL:-/lmstudio-models/lmstudio-community/Qwen3.5-9B-GGUF/Qwen3.5-9B-Q4_K_M.gguf}"
+      - "--host"
+      - "0.0.0.0"
+      - "--port"
+      - "8080"
+      - "-ngl"
+      - "999"
+      - "-fa"
+      - "on"
+      - "-ctk"
+      - "q8_0"
+      - "-ctv"
+      - "q8_0"
+      - "-c"
+      - "16384"
+      - "-t"
+      - "8"
+      - "--metrics"
+
+  vllm-xpu:
+    image: ${VLLM_XPU_IMAGE:-vllm/vllm-openai-xpu:latest}
+    profiles: ["vllm-xpu"]
+    devices:
+      - /dev/dri:/dev/dri
+    group_add:
+      - "26"   # host video GID
+      - "303"  # host render GID
+    ipc: host
+    shm_size: "8gb"
+    ports:
+      - "0.0.0.0:8000:8000"
+    environment:
+      ONEAPI_DEVICE_SELECTOR: "level_zero:0"
+      ZES_ENABLE_SYSMAN: "1"
+      SYCL_CACHE_PERSISTENT: "1"
+      HF_HOME: "/root/.cache/huggingface"
+      # Optional: export HUGGING_FACE_HUB_TOKEN in your shell before running
+      HUGGING_FACE_HUB_TOKEN: "${HUGGING_FACE_HUB_TOKEN:-}"
+    volumes:
+      - /home/temidaradev/.cache/huggingface:/root/.cache/huggingface
+      - sycl-kernel-cache:/root/.cache/libsycl_cache
+    command:
+      - "--model"
+      - "${VLLM_MODEL:-Qwen/Qwen2.5-7B-Instruct}"
+      - "--dtype"
+      - "float16"
+      - "--device"
+      - "xpu"
+      # Cap VRAM below 12 GiB Arc B580 physical ceiling (~9.5 GiB target) to avoid PCIe spillover
+      - "--gpu-memory-utilization"
+      - "0.78"
+      - "--max-model-len"
+      - "8192"
+      - "--host"
+      - "0.0.0.0"
+      - "--port"
+      - "8000"
+
+volumes:
+  sycl-kernel-cache:
