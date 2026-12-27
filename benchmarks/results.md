@@ -29,12 +29,37 @@ Working set: **1024 MiB** pure AVX-512 read (>10× 96 MiB L3), **3 × 512 MiB** 
 | **Gemma-4-12B QAT-Q4_0** (`6.96 GB`) | **`q8_0`** | `d=0` | 1,532.05 ± 241.45 | 46.68 ± 0.36 | 65.5 tok/s | **71.3%** (~325 GB/s) |
 | **Gemma-4-12B QAT-Q4_0** (`6.96 GB`) | **`q8_0`** | `d=4096` | **1,191.50** ± 62.85 | **42.55** ± 0.15 | 65.5 tok/s | **65.0%** (+10.4% `pp512`, half KV VRAM vs `f16` at 4K!) |
 
-## 3. Live LAN Server Verification (`scripts/serve.sh`, `192.168.1.52:8080`)
+## 3. Hybrid MoE Sweep: `Qwen4-35B-A3B-UD-Q4_K_XL` (`qwen4exp`, 33.74 GiB / 56.38B incl. PLE)
 
-| Preset | Context / Slots / KV | `llama-server` VRAM | Total GPU VRAM (Free) | Warm TTFT | Warm Decode (tok/s) | `/v1/models` & `/metrics` |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **`qwen35-9b`** | `32768` / `-np 1` / `q8_0` | **4.87 GiB** (`4,984 MiB`) | **7.67 GiB** (`4,366 MiB` free) | **85.0 ms** | **61.23 tok/s** (67.7% roofline) | PASS |
-| **`gemma4-12b`** | `16384` / `-np 1` / `q8_0` | **6.31 GiB** (`6,463 MiB`) | **9.11 GiB** (`2,886 MiB` free) | **132.4 ms** | **46.57 tok/s** (71.1% roofline) | PASS |
+Tensor breakdown across 2 shards:
+- **Per-Layer Embedding (`per_layer_token_embd`):** `10,987 MiB` (20.99B lookup-only params, stays on `CPU_Mapped` via `mmap` — not streamed).
+- **Non-routed GPU (attention + shared FFN + output):** `2,324 MiB` (`2.44 GB`).
+- **Routed experts (40 main layers × 256 experts, 8 active + `blk.40` MTP head `528 MiB`):** `20,400 MiB` (`blk.0–15` = `464 MiB/L` `Q4_K`, `blk.16–23` = `498 MiB/L`, `blk.24–39` = `562 MiB/L` `Q5_K`).
+- **Active streamed bytes/tok (all CPU experts):** `2.44 GB` GPU + `0.668 GB` CPU (`8/256`) -> serialized ceiling `2.44/456 + 0.668/63.8 = 15.82 ms/tok` (**63.2 tok/s**).
 
-## 4. RPC Smoke Test (`scripts/rpc-server.sh`)
+| Split Strategy | GPU MoE Layers | `Vulkan0` Weights | Peak `llama.cpp` VRAM (~Total w/ Desktop) | `-t` | `pp512` (tok/s) | `tg128` (tok/s) | % Serialized Ceiling |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `-ncmoe 40` (all CPU) | 0 / 40 | 2,324 MiB | 2.84 GiB (~5.6 GiB) | 6 | 176.45 ± 18.95 | 32.17 ± 0.73 | 50.9% |
+| `-ncmoe 40` (all CPU) | 0 / 40 | 2,324 MiB | 2.84 GiB (~5.6 GiB) | **8** | **196.76** ± 1.09 | **32.26** ± 0.09 | 51.0% |
+| `-ncmoe 36` | 4 upper (`Q5_K`) | 4,572 MiB | 5.04 GiB (~7.8 GiB) | 8 | 210.52 ± 2.92 | 34.07 ± 0.27 | 50.8% |
+| `-ncmoe 34` | 6 upper (`Q5_K`) | 5,696 MiB | 6.14 GiB (~8.9 GiB) | 8 | 221.23 ± 2.85 | 35.07 ± 0.46 | 50.8% |
+| `-ncmoe 32` | 8 upper (`Q5_K`) | 6,820 MiB | 7.23 GiB (~10.0 GiB) | 8 | 235.57 ± 2.96 | 35.81 ± 0.57 | 50.2% |
+| **`-ot` `blk.0..9`** | **10 lower (`Q4_K`)** | **6,964 MiB** | **7.37 GiB (~10.2 GiB)** | **8** | **282.16 ± 9.11** | **36.64 ± 0.03** | **51.1% (Best <=10.5 GiB sweet spot)** |
+| `-ot` `blk.0..10` | 11 lower (`Q4_K`) | 7,428 MiB | 7.83 GiB (~10.6 GiB) | 8 | 285.71 ± 10.08 | 36.72 ± 0.19 | 50.4% |
+| `-ot` `blk.0..11` | 12 lower (`Q4_K`) | 7,892 MiB | 8.28 GiB (~11.1 GiB) | 8 | 294.84 ± 10.71 | 37.61 ± 0.51 | 50.8% (lower-layer peak) |
+| `-ot` `blk.0..12` | 13 lower (`Q4_K`) | 8,356 MiB | 8.73 GiB (~11.6 GiB) | 8 | 299.37 ± 13.84 | **36.60** ± 0.65 | Pressure inflection near 12 GiB |
+| `-ncmoe 30` | 10 upper (`Q5_K`) | 7,944 MiB | 8.33 GiB (~11.1 GiB) | 8 | 249.77 ± 3.23 | 36.04 ± 0.93 | 48.9% |
+| `-ncmoe 29` | 11 upper (`Q5_K`) | 8,506 MiB | 8.88 GiB (~11.7 GiB) | 8 | 258.86 ± 2.87 | **37.98** ± 0.15 | 50.7% (upper-layer peak) |
+| `-ncmoe 28` | 12 upper (`Q5_K`) | 9,068 MiB | 9.43 GiB (**>12 GiB**) | 8 | 261.07 ± 1.55 | **37.49** ± 0.08 | Spillover drop (>9,329 MiB free) |
+
+## 4. Live LAN Server Verification (`scripts/serve.sh`, `192.168.1.52:8080`)
+
+| Preset | Context / Slots / KV | `llama-server` VRAM | Total GPU VRAM (Free) | Warm TTFT | Warm Decode (tok/s) | Notes |
+| :--- | :---: | :---: | :---: | :---: | :---: | :--- |
+| **`qwen35-9b`** | `32768` / `-np 1` / `q8_0` | **4.87 GiB** (`4,984 MiB`) | **7.67 GiB** (`4,366 MiB` free) | **85.0 ms** | **61.23 tok/s** (67.7% roofline) | Dense VRAM-resident |
+| **`gemma4-12b`** | `16384` / `-np 1` / `q8_0` | **6.31 GiB** (`6,463 MiB`) | **9.11 GiB** (`2,886 MiB` free) | **132.4 ms** | **46.57 tok/s** (71.1% roofline) | Dense VRAM-resident |
+| **`qwen4-35b` (`MTP=off`)** | `32768` / `-np 1` / `q8_0` | **7.12 GiB** (`7,290 MiB`) | **9.92 GiB** (`2,063 MiB` free) | 442–847 ms | **30.0–31.1 tok/s** | 10 lower `Q4_K` layers on B580 |
+| **`qwen4-35b` (`MTP=on`)** | `32768` / `-np 1` / `q8_0` | **7.28 GiB** (`7,451 MiB`) | **10.07 GiB** (`1,903 MiB` free) | 401–572 ms | **42.34** (code) / **46.36** (prose) | `--spec-type draft-mtp --spec-draft-n-max 2` (**64–75% draft acc, +36–55% tok/s!**) |
+
+## 5. RPC Smoke Test (`scripts/rpc-server.sh`)
 - `ggml-rpc-server` on `127.0.0.1:50052` cleanly exposed `RPC0: 127.0.0.1:50052 (12216 MiB, 9290 MiB free)` to `llama-bench --rpc 127.0.0.1:50052 --list-devices`.

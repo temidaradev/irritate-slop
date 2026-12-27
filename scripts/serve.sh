@@ -5,7 +5,8 @@ set -euo pipefail
 # Usage:
 #   ./scripts/serve.sh                     # default preset: qwen35-9b (VRAM-resident)
 #   ./scripts/serve.sh gemma4-12b          # Gemma-4-12B-QAT-Q4_0 (VRAM-resident)
-#   ./scripts/serve.sh moe /path/to/model.gguf 28   # Hybrid MoE with --n-cpu-moe 28
+#   ./scripts/serve.sh qwen4-35b           # Qwen4-35B-A3B hybrid (10 lower Q4_K layers on B580 + MTP)
+#   ./scripts/serve.sh moe /path/to/model.gguf 32   # Generic hybrid MoE with --n-cpu-moe 32
 #
 # Environment overrides:
 #   HOST=0.0.0.0 PORT=8080 CTX=32768 THREADS=8 BATCH=2048 UBATCH=2048 RPC_SERVERS=""
@@ -37,6 +38,24 @@ case "${PRESET}" in
     # Gemma-4 12B weights take ~6.5 GiB VRAM; keep ctx modest on active desktop to stay <=10.5 GiB total VRAM
     CTX="${CTX:-16384}"
     UBATCH="${UBATCH:-512}"
+    ;;
+  qwen4-35b)
+    MODEL="${MODEL:-/home/temidaradev/models/qwen4/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf}"
+    ALIAS="${ALIAS:-qwen4-35b-a3b}"
+    CTX="${CTX:-32768}"
+    UBATCH="${UBATCH:-2048}"
+    MTP="${MTP:-on}"
+    # Tuned for Arc B580 (<=10.5 GiB total VRAM w/ active desktop):
+    # Offload 10 smaller lower Q4_K expert layers (blk.0..9, 464 MiB/L) to Vulkan0,
+    # keep blk.10..40 experts and 10.7 GiB per_layer_token_embd lookup table on CPU mmap.
+    EXTRA_ARGS+=(
+      --load-mode mmap
+      -ot "per_layer_token_embd=CPU,blk\.([123][0-9]|40)\.ffn_.*exps=CPU"
+      --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0
+    )
+    if [[ "${MTP}" == "on" ]]; then
+      EXTRA_ARGS+=(--spec-type draft-mtp --spec-draft-n-max "${MTP_N_MAX:-2}")
+    fi
     ;;
   moe)
     MODEL="${2:-${MODEL:-}}"

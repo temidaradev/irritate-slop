@@ -26,8 +26,10 @@ nix develop --command bash -c '
   cmake --build llama.cpp/build --config Release -j 8
 '
 
-# Start LAN server (Qwen3.5-9B Q4_K_M on http://0.0.0.0:8080)
-./scripts/serve.sh qwen35-9b
+# Start LAN server presets on http://0.0.0.0:8080
+./scripts/serve.sh qwen35-9b      # 9B dense VRAM-resident (~61 tok/s, 7.7 GiB total VRAM)
+./scripts/serve.sh gemma4-12b     # 12B dense VRAM-resident (~47 tok/s, 9.1 GiB total VRAM)
+./scripts/serve.sh qwen4-35b      # 35B-A3B hybrid + MTP (~42-46 tok/s, 10.1 GiB total VRAM)
 
 # Test OpenAI chat completion & Prometheus metrics
 curl -s http://192.168.1.52:8080/v1/chat/completions \
